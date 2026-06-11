@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 ARG MCP_PROXY_VERSION=0.12.0
 
 WORKDIR /app
-COPY pyproject.toml ./
+COPY pyproject.toml README.md ./
 COPY src/ ./src/
 RUN pip install . && pip install --upgrade "mcp-proxy==${MCP_PROXY_VERSION}"
 
