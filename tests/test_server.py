@@ -55,6 +55,36 @@ def _item_resp() -> dict:
         "additionalImages": [{"imageUrl": "https://example.com/a.jpg"}, {"imageUrl": "https://example.com/b.jpg"}],
         "itemWebUrl": "https://ebay.com/itm/1234",
         "categories": [{"categoryId": "112529", "categoryName": "Headphones"}],
+        "shippingOptions": [
+            {
+                "shippingCost": {"value": "12.50", "currency": "USD"},
+                "shippingCostType": "FIXED",
+                "type": "Standard Shipping",
+                "shippingCarrierCode": "USPS",
+                "shippingServiceCode": "USPS Priority Mail",
+                "minEstimatedDeliveryDate": "2026-06-15T07:00:00.000Z",
+                "maxEstimatedDeliveryDate": "2026-06-18T07:00:00.000Z",
+            }
+        ],
+        "returnTerms": {
+            "returnsAccepted": True,
+            "refundMethod": "MONEY_BACK",
+            "returnPeriod": {"value": 30, "unit": "CALENDAR_DAY"},
+            "returnShippingCostPayer": "BUYER",
+        },
+        "buyingOptions": ["FIXED_PRICE"],
+        "marketingPrice": {
+            "originalPrice": {"value": "399.99", "currency": "USD"},
+            "discountAmount": {"value": "100.00", "currency": "USD"},
+            "discountPercentage": "25",
+        },
+        "localizedAspects": [
+            {"type": "STRING", "name": "Brand", "value": "Sony"},
+            {"type": "STRING", "name": "Color", "value": "Black"},
+        ],
+        "brand": "Sony",
+        "mpn": "WH1000XM5",
+        "legacyItemId": "1234",
     }
 
 
@@ -97,6 +127,17 @@ async def test_get_item_detail_flattens_images(mock_ebay):
     assert detail.image_url == "https://example.com/i.jpg"
     assert detail.additional_images == ["https://example.com/a.jpg", "https://example.com/b.jpg"]
     assert detail.seller.username == "audiomart"
+    assert detail.shipping_options[0].shipping_cost.value == "12.50"
+    assert detail.shipping_options[0].shipping_carrier_code == "USPS"
+    assert detail.shipping_options[0].min_estimated_delivery_date.startswith("2026-06-15")
+    assert detail.return_terms.returns_accepted is True
+    assert detail.return_terms.return_shipping_cost_payer == "BUYER"
+    assert detail.buying_options == ["FIXED_PRICE"]
+    assert detail.marketing_price.original_price.value == "399.99"
+    assert detail.marketing_price.discount_percentage == "25"
+    assert detail.brand == "Sony"
+    assert detail.legacy_item_id == "1234"
+    assert any(a.name == "Color" and a.value == "Black" for a in detail.localized_aspects)
 
 
 @pytest.mark.asyncio
