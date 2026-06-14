@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -95,6 +96,52 @@ class Category(BaseModel):
     category_name: str | None = Field(default=None, alias="categoryName")
 
 
+def _summarize_shipping(
+    options: list["ShippingOption"], price: "Money"
+) -> tuple["Money | None", bool, "Money | None"]:
+    """
+    Returns (cheapest_shipping_cost, shipping_cost_resolved, total_landed_price).
+
+    - cheapest_shipping_cost: lowest non-null shipping_cost across options (in
+      the price currency; mixed-currency options are skipped).
+    - shipping_cost_resolved: True iff every option has either a numeric
+      shipping_cost or is local pickup (type "NOT_SHIPPED"). False when any
+      CALCULATED option lacks a cost (caller must supply destination context).
+      None when there are no shipping options at all.
+    - total_landed_price: price + cheapest_shipping_cost when both exist and
+      currencies match; otherwise None.
+    """
+    if not options:
+        return None, None, None
+    currency = price.currency
+    cheapest: Decimal | None = None
+    resolved = True
+    for opt in options:
+        if opt.type == "NOT_SHIPPED":
+            continue
+        cost = opt.shipping_cost
+        if cost is None or cost.value is None:
+            resolved = False
+            continue
+        if cost.currency != currency:
+            continue
+        try:
+            v = Decimal(cost.value)
+        except (InvalidOperation, TypeError):
+            continue
+        if cheapest is None or v < cheapest:
+            cheapest = v
+    cheapest_money = Money(value=str(cheapest), currency=currency) if cheapest is not None else None
+    total_money: Money | None = None
+    if cheapest_money is not None:
+        try:
+            total = Decimal(price.value) + cheapest
+            total_money = Money(value=str(total), currency=currency)
+        except (InvalidOperation, TypeError):
+            total_money = None
+    return cheapest_money, resolved, total_money
+
+
 class ListingSummary(BaseModel):
     """One result from item_summary/search."""
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
@@ -116,13 +163,21 @@ class ListingSummary(BaseModel):
     current_bid_price: Money | None = Field(default=None, alias="currentBidPrice")
     image_url: str | None = None  # flattened from image.imageUrl
     item_web_url: str = Field(alias="itemWebUrl")
+    cheapest_shipping_cost: Money | None = None
+    shipping_cost_resolved: bool | None = None
+    total_landed_price: Money | None = None
 
     @classmethod
     def from_api(cls, raw: dict) -> "ListingSummary":
         flat = dict(raw)
         if (img := raw.get("image")) and isinstance(img, dict):
             flat["image_url"] = img.get("imageUrl")
-        return cls.model_validate(flat)
+        obj = cls.model_validate(flat)
+        cheapest, resolved, total = _summarize_shipping(obj.shipping_options, obj.price)
+        obj.cheapest_shipping_cost = cheapest
+        obj.shipping_cost_resolved = resolved
+        obj.total_landed_price = total
+        return obj
 
 
 class ItemDetail(BaseModel):
@@ -166,6 +221,9 @@ class ItemDetail(BaseModel):
     item_web_url: str = Field(alias="itemWebUrl")
     item_affiliate_web_url: str | None = Field(default=None, alias="itemAffiliateWebUrl")
     categories: list[Category] = Field(default_factory=list)
+    cheapest_shipping_cost: Money | None = None
+    shipping_cost_resolved: bool | None = None
+    total_landed_price: Money | None = None
 
     @classmethod
     def from_api(cls, raw: dict) -> "ItemDetail":
@@ -178,7 +236,12 @@ class ItemDetail(BaseModel):
                 for ai in raw["additionalImages"]
                 if isinstance(ai, dict) and ai.get("imageUrl")
             ]
-        return cls.model_validate(flat)
+        obj = cls.model_validate(flat)
+        cheapest, resolved, total = _summarize_shipping(obj.shipping_options, obj.price)
+        obj.cheapest_shipping_cost = cheapest
+        obj.shipping_cost_resolved = resolved
+        obj.total_landed_price = total
+        return obj
 
 
 SortMode = Literal["price", "-price", "newlyListed", "endingSoonest", "distance"]

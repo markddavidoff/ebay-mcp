@@ -48,30 +48,53 @@ class EbayClient:
             self._expires_at = now + int(body.get("expires_in", 7200))
             return self._token
 
-    async def _request(self, path: str, *, params: dict[str, Any] | None = None) -> dict:
+    def _build_headers(
+        self,
+        token: str,
+        *,
+        delivery_country: str | None,
+        delivery_postal_code: str | None,
+    ) -> dict[str, str]:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "X-EBAY-C-MARKETPLACE-ID": self._marketplace,
+            "Accept": "application/json",
+        }
+        if delivery_country or delivery_postal_code:
+            parts: list[str] = []
+            if delivery_country:
+                parts.append(f"country={delivery_country}")
+            if delivery_postal_code:
+                parts.append(f"zip={delivery_postal_code}")
+            headers["X-EBAY-C-ENDUSERCTX"] = "contextualLocation=" + ",".join(parts)
+        return headers
+
+    async def _request(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        delivery_country: str | None = None,
+        delivery_postal_code: str | None = None,
+    ) -> dict:
         token = await self._token_or_refresh()
-        resp = await self._http.get(
-            f"{EBAY_BASE}{path}",
-            params=params,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "X-EBAY-C-MARKETPLACE-ID": self._marketplace,
-                "Accept": "application/json",
-            },
+        url = f"{EBAY_BASE}{path}"
+        headers = self._build_headers(
+            token,
+            delivery_country=delivery_country,
+            delivery_postal_code=delivery_postal_code,
         )
+        resp = await self._http.get(url, params=params, headers=headers)
         if resp.status_code in (401, 403):
             # Force token refresh once and retry.
             self._token = None
             token = await self._token_or_refresh()
-            resp = await self._http.get(
-                f"{EBAY_BASE}{path}",
-                params=params,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "X-EBAY-C-MARKETPLACE-ID": self._marketplace,
-                    "Accept": "application/json",
-                },
+            headers = self._build_headers(
+                token,
+                delivery_country=delivery_country,
+                delivery_postal_code=delivery_postal_code,
             )
+            resp = await self._http.get(url, params=params, headers=headers)
         resp.raise_for_status()
         return resp.json()
 
@@ -85,6 +108,8 @@ class EbayClient:
         min_price: float | None = None,
         max_price: float | None = None,
         category_id: str | None = None,
+        delivery_country: str | None = None,
+        delivery_postal_code: str | None = None,
     ) -> dict:
         params: dict[str, Any] = {"q": query, "limit": str(max(1, min(200, limit)))}
         if sort:
@@ -100,10 +125,25 @@ class EbayClient:
             filters.append(f"price:[{lo}..{hi}],priceCurrency:USD")
         if filters:
             params["filter"] = ",".join(filters)
-        return await self._request("/item_summary/search", params=params)
+        return await self._request(
+            "/item_summary/search",
+            params=params,
+            delivery_country=delivery_country,
+            delivery_postal_code=delivery_postal_code,
+        )
 
-    async def get_item(self, item_id: str) -> dict:
-        return await self._request(f"/item/{item_id}")
+    async def get_item(
+        self,
+        item_id: str,
+        *,
+        delivery_country: str | None = None,
+        delivery_postal_code: str | None = None,
+    ) -> dict:
+        return await self._request(
+            f"/item/{item_id}",
+            delivery_country=delivery_country,
+            delivery_postal_code=delivery_postal_code,
+        )
 
 
 def client_from_env() -> EbayClient:

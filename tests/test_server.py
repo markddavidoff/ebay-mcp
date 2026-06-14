@@ -141,6 +141,124 @@ async def test_get_item_detail_flattens_images(mock_ebay):
 
 
 @pytest.mark.asyncio
+async def test_delivery_context_header_sent(mock_ebay):
+    client = EbayClient("id", "secret")
+    try:
+        await client.search("a", limit=1, delivery_country="US", delivery_postal_code="94107")
+        await client.get_item("v1|1234|0", delivery_country="US", delivery_postal_code="94107")
+    finally:
+        await client.aclose()
+    expected = "contextualLocation=country=US,zip=94107"
+    search_req = mock_ebay["search"].calls.last.request
+    item_req = mock_ebay["item"].calls.last.request
+    assert search_req.headers.get("X-EBAY-C-ENDUSERCTX") == expected
+    assert item_req.headers.get("X-EBAY-C-ENDUSERCTX") == expected
+
+
+@pytest.mark.asyncio
+async def test_no_delivery_context_header_when_omitted(mock_ebay):
+    client = EbayClient("id", "secret")
+    try:
+        await client.search("a", limit=1)
+    finally:
+        await client.aclose()
+    search_req = mock_ebay["search"].calls.last.request
+    assert "X-EBAY-C-ENDUSERCTX" not in search_req.headers
+
+
+def test_listing_summary_fixed_shipping_summary():
+    raw = _search_resp()["itemSummaries"][0]
+    listing = ListingSummary.from_api(raw)
+    assert listing.cheapest_shipping_cost.value == "0.00"
+    assert listing.cheapest_shipping_cost.currency == "USD"
+    assert listing.shipping_cost_resolved is True
+    assert listing.total_landed_price.value == "299.99"
+
+
+def test_item_detail_summary_with_resolved_calculated():
+    raw = _item_resp()
+    detail = ItemDetail.from_api(raw)
+    assert detail.cheapest_shipping_cost.value == "12.50"
+    assert detail.shipping_cost_resolved is True
+    assert detail.total_landed_price.value == "312.49"
+    assert detail.total_landed_price.currency == "USD"
+
+
+def test_unresolved_calculated_shipping_marks_resolved_false():
+    raw = _item_resp()
+    # Strip the cost from the option but keep type as CALCULATED-ish (no cost).
+    raw["shippingOptions"] = [
+        {"shippingCostType": "CALCULATED", "type": "Standard Shipping"},
+        {
+            "shippingCost": {"value": "20.00", "currency": "USD"},
+            "shippingCostType": "FIXED",
+            "type": "Expedited",
+        },
+    ]
+    detail = ItemDetail.from_api(raw)
+    assert detail.shipping_cost_resolved is False
+    # Cheapest still falls back to the resolved option.
+    assert detail.cheapest_shipping_cost.value == "20.00"
+    assert detail.total_landed_price.value == "319.99"
+
+
+def test_local_pickup_only_has_no_shipping_cost():
+    raw = _item_resp()
+    raw["shippingOptions"] = [{"type": "NOT_SHIPPED"}]
+    detail = ItemDetail.from_api(raw)
+    assert detail.cheapest_shipping_cost is None
+    assert detail.shipping_cost_resolved is True
+    assert detail.total_landed_price is None
+
+
+def test_no_shipping_options_yields_none_summary():
+    raw = _item_resp()
+    raw["shippingOptions"] = []
+    detail = ItemDetail.from_api(raw)
+    assert detail.cheapest_shipping_cost is None
+    assert detail.shipping_cost_resolved is None
+    assert detail.total_landed_price is None
+
+
+def test_mixed_currency_shipping_skipped_in_cheapest():
+    raw = _item_resp()
+    raw["shippingOptions"] = [
+        {"shippingCost": {"value": "5.00", "currency": "EUR"}, "shippingCostType": "FIXED"},
+        {"shippingCost": {"value": "15.00", "currency": "USD"}, "shippingCostType": "FIXED"},
+    ]
+    detail = ItemDetail.from_api(raw)
+    # EUR option ignored because price currency is USD.
+    assert detail.cheapest_shipping_cost.value == "15.00"
+    assert detail.cheapest_shipping_cost.currency == "USD"
+    assert detail.total_landed_price.value == "314.99"
+
+
+@pytest.mark.asyncio
+async def test_get_shipping_quote_returns_compact_payload(mock_ebay, monkeypatch):
+    from ebay_mcp import server as server_mod
+
+    monkeypatch.setattr(server_mod, "_client", EbayClient("id", "secret"))
+    result = await server_mod.get_shipping_quote(
+        item_id="v1|1234|0",
+        delivery_country="US",
+        delivery_postal_code="94107",
+    )
+    assert result["item_id"] == "v1|1234|0"
+    assert result["price"]["value"] == "299.99"
+    assert result["cheapest_shipping_cost"]["value"] == "12.50"
+    assert result["shipping_cost_resolved"] is True
+    assert result["total_landed_price"]["value"] == "312.49"
+    assert len(result["shipping_options"]) == 1
+    assert result["shipping_options"][0]["shipping_carrier_code"] == "USPS"
+    # Confirm the destination header was sent.
+    item_req = mock_ebay["item"].calls.last.request
+    assert item_req.headers["X-EBAY-C-ENDUSERCTX"] == "contextualLocation=country=US,zip=94107"
+    # Compact payload: no description / aspects.
+    assert "description" not in result
+    assert "localized_aspects" not in result
+
+
+@pytest.mark.asyncio
 async def test_token_cached_across_requests(mock_ebay):
     client = EbayClient("id", "secret")
     try:
